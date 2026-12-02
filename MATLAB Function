@@ -1,0 +1,149 @@
+function [v, w, objectsOut] = sortingController(pose, detections, objectsIn, zones)
+    coder.extrinsic('drawZones');
+    persistent state heldIdx delivered targetGoal backSteps searchSteps roamGoal zonesDrawn
+
+    numObj = size(objectsIn, 1);
+    if isempty(state)
+        state = 1;                  % 1=Search, 2=Approach, 3=Carry, 4=BackUp, 5=Roam
+        heldIdx = 0;
+        delivered = false(numObj, 1);
+        targetGoal = [5.0, 5.0];
+        backSteps = 0;
+        searchSteps = 0;
+        roamGoal = [5.0, 5.0];
+        zonesDrawn = false;
+    end
+
+    % Draw the 3 colored target circles once the visualizer window opens
+    if ~zonesDrawn
+        zonesDrawn = drawZones(zones);
+    end
+
+    objectsOut = objectsIn;
+    x = pose(1);
+    y = pose(2);
+    theta = pose(3);
+    v = 0;
+    w = 0;
+
+    if all(delivered)
+        return;
+    end
+
+    % Check if any undelivered object is currently in sensor range
+    foundIdx = 0;
+    if ~isempty(detections) && detections(1,1) > 0
+        bestDist = inf;
+        for k = 1:size(detections, 1)
+            detRange = detections(k, 1);
+            detAngle = detections(k, 2);
+            detX = x + detRange * cos(theta + detAngle);
+            detY = y + detRange * sin(theta + detAngle);
+
+            for i = 1:numObj
+                if ~delivered(i)
+                    d = hypot(objectsIn(i,1) - detX, objectsIn(i,2) - detY);
+                    if d < bestDist
+                        bestDist = d;
+                        foundIdx = i;
+                    end
+                end
+            end
+        end
+        if bestDist >= 1.0
+            foundIdx = 0;
+        end
+    end
+
+    switch state
+        case 1 % SEARCH: spin 360 degrees; if nothing found, roam
+            w = 1.0;
+            searchSteps = searchSteps + 1;
+
+            if foundIdx > 0
+                heldIdx = foundIdx;
+                searchSteps = 0;
+                state = 2;
+            elseif searchSteps > 130
+                roamGoal = 2.0 + 6.0 * rand(1, 2);
+                searchSteps = 0;
+                state = 5;
+            end
+
+        case 2 % APPROACH: drive toward the targeted block
+            tx = objectsIn(heldIdx, 1);
+            ty = objectsIn(heldIdx, 2);
+            dx = tx - x;
+            dy = ty - y;
+            dist = hypot(dx, dy);
+            headingErr = atan2(dy, dx) - theta;
+            headingErr = atan2(sin(headingErr), cos(headingErr));
+
+            v = 0.8 * (abs(headingErr) < 0.5);
+            w = 1.8 * headingErr;
+
+            if dist < 0.4
+                % Find the circle matching this block's color
+                blockColor = objectsIn(heldIdx, 3);
+                for z = 1:size(zones, 1)
+                    if zones(z, 3) == blockColor
+                        targetGoal = [zones(z, 1), zones(z, 2)];
+                        break;
+                    end
+                end
+                state = 3;
+            end
+
+        case 3 % CARRY: drag the block to its matching-color circle
+            objectsOut(heldIdx, 1) = x + 0.35 * cos(theta);
+            objectsOut(heldIdx, 2) = y + 0.35 * sin(theta);
+
+            dx = targetGoal(1) - x;
+            dy = targetGoal(2) - y;
+            distToGoal = hypot(dx, dy);
+            headingErr = atan2(dy, dx) - theta;
+            headingErr = atan2(sin(headingErr), cos(headingErr));
+
+            v = 0.8 * (abs(headingErr) < 0.5);
+            w = 1.8 * headingErr;
+
+            if distToGoal < 0.35
+                % Drop the block neatly at the center of the circle
+                objectsOut(heldIdx, 1) = targetGoal(1);
+                objectsOut(heldIdx, 2) = targetGoal(2);
+                delivered(heldIdx) = true;
+                heldIdx = 0;
+                backSteps = 15;
+                state = 4;
+            end
+
+        case 4 % BACK UP: reverse briefly before searching for the next block
+            v = -0.5;
+            w = 0;
+            backSteps = backSteps - 1;
+            if backSteps <= 0
+                searchSteps = 0;
+                state = 1;
+            end
+
+        case 5 % ROAM: drive to a new spot while scanning
+            if foundIdx > 0
+                heldIdx = foundIdx;
+                state = 2;
+            else
+                dx = roamGoal(1) - x;
+                dy = roamGoal(2) - y;
+                distToRoam = hypot(dx, dy);
+                headingErr = atan2(dy, dx) - theta;
+                headingErr = atan2(sin(headingErr), cos(headingErr));
+
+                v = 0.8 * (abs(headingErr) < 0.5);
+                w = 1.8 * headingErr;
+
+                if distToRoam < 0.5
+                    searchSteps = 0;
+                    state = 1;
+                end
+            end
+    end
+end
