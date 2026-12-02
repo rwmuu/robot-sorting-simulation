@@ -1,0 +1,10 @@
+# Simulink cache and generated code
+slprj/
+*.slxc
+*.autosave
+*.asv
+*.m~
+
+# Compiled MATLAB files
+*.mex*
+*.mat
